@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">ManaOoru</string>
+    <string name="title_activity_main">ManaOoru</string>
+    <string name="package_name">org.manaooru.village</string>
+    <string name="custom_url_scheme">org.manaooru.village</string>
+</resources>
