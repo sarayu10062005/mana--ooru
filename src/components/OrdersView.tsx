@@ -78,7 +78,9 @@ export function OrdersView({
                       </span>
                     </div>
                     <p className="mt-0.5 text-xs text-[#6A716C]">
-                      {formatTimeShort(order.createdAt, language)} • {order.items.length} {t.itemsCount}
+                      {formatTimeShort(order.createdAt, language)} • {order.items.length} {t.itemsCount} • <strong className="text-[#1A1D1B]">{order.customerName}</strong>
+                      {order.customerPhone && order.customerPhone !== '—' ? ` (${order.customerPhone})` : ''}
+                      {order.customerEmail ? ` • ${order.customerEmail}` : ''}
                     </p>
                   </div>
                   <div className="text-right">

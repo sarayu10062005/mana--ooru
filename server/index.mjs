@@ -73,6 +73,7 @@ function createInitialSharedState() {
     notifications: [],
     scheduledBroadcasts: [],
     auditLog: [],
+    registeredUsers: [],
     tokenCounter: 14,
     seeded: false,
     updatedAt: Date.now(),
@@ -88,6 +89,7 @@ function readState() {
       ...parsed,
       scheduledBroadcasts: Array.isArray(parsed.scheduledBroadcasts) ? parsed.scheduledBroadcasts : [],
       auditLog: Array.isArray(parsed.auditLog) ? parsed.auditLog : [],
+      registeredUsers: Array.isArray(parsed.registeredUsers) ? parsed.registeredUsers : [],
     };
   } catch {
     return createInitialSharedState();
@@ -154,6 +156,11 @@ function broadcast(eventName, payload) {
       sseClients.delete(res);
     }
   }
+}
+
+function broadcastState() {
+  const { registeredUsers, ...publicState } = state;
+  broadcast('state', { ...publicState, registeredCount: registeredUsers.length, clients: sseClients.size });
 }
 
 function broadcastPresence() {
@@ -275,7 +282,7 @@ setInterval(() => {
     broadcast('notification', notif);
   }
   persistState();
-  broadcast('state', { ...state, clients: sseClients.size });
+  broadcastState();
 }, 1000);
 
 const MIME_TYPES = {
@@ -370,6 +377,60 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Resident Registration / Sign-In (OPEN — phone number OR email)
+    if (req.method === 'POST' && urlPath === '/api/users/register') {
+      const body = await readJsonBody(req);
+      const name = String(body.name || '').trim();
+      const authMethod = body.authMethod === 'email' ? 'email' : 'phone';
+      const phone = String(body.phone || '').replace(/\D/g, '').slice(0, 10);
+      const email = String(body.email || '').trim().toLowerCase();
+
+      if (name.length < 2) {
+        sendJson(res, 400, { ok: false, error: 'Name is required' });
+        return;
+      }
+      if (authMethod === 'phone' && phone.length !== 10) {
+        sendJson(res, 400, { ok: false, error: 'Valid 10-digit phone number required' });
+        return;
+      }
+      if (authMethod === 'email' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        sendJson(res, 400, { ok: false, error: 'Valid email address required' });
+        return;
+      }
+
+      const existingIdx = state.registeredUsers.findIndex((u) =>
+        authMethod === 'phone' ? u.phone && u.phone === phone : u.email && u.email === email
+      );
+      const profile = {
+        id: existingIdx >= 0 ? state.registeredUsers[existingIdx].id : `usr-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        name,
+        phone,
+        email,
+        authMethod,
+        villageName: String(body.villageName || '').trim(),
+        wardName: String(body.wardName || '').trim(),
+        houseAddress: String(body.houseAddress || '').trim(),
+        registeredAt: existingIdx >= 0 ? state.registeredUsers[existingIdx].registeredAt : Date.now(),
+      };
+
+      if (existingIdx >= 0) {
+        state.registeredUsers[existingIdx] = profile;
+      } else {
+        state.registeredUsers = [profile, ...state.registeredUsers].slice(0, 500);
+      }
+      persistState();
+      sendJson(res, 200, { ok: true, user: profile });
+      return;
+    }
+
+    // List registered villagers (STAFF ONLY for privacy)
+    if (req.method === 'GET' && urlPath === '/api/users') {
+      const session = requireStaff(req, res);
+      if (!session) return;
+      sendJson(res, 200, { ok: true, users: state.registeredUsers });
+      return;
+    }
+
     // Real-time Server-Sent Events stream
     if (req.method === 'GET' && urlPath === '/api/events') {
       res.writeHead(200, {
@@ -400,9 +461,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Read full shared state
+    // Read full shared state (never expose resident phone/email list to unauthenticated callers)
     if (req.method === 'GET' && urlPath === '/api/state') {
-      sendJson(res, 200, { ...state, clients: sseClients.size });
+      const { registeredUsers, ...publicState } = state;
+      sendJson(res, 200, { ...publicState, registeredCount: registeredUsers.length, clients: sseClients.size });
       return;
     }
 
@@ -429,7 +491,7 @@ const server = http.createServer(async (req, res) => {
           updatedAt: Date.now(),
         };
         persistState();
-        broadcast('state', { ...state, clients: sseClients.size });
+        broadcastState();
       }
       sendJson(res, 200, { ok: true, state, clients: sseClients.size });
       return;
@@ -472,7 +534,7 @@ const server = http.createServer(async (req, res) => {
           villageScope,
         });
         persistState();
-        broadcast('state', { ...state, clients: sseClients.size });
+        broadcastState();
         sendJson(res, 200, { ok: true, scheduled: true, job });
         return;
       }
@@ -497,7 +559,7 @@ const server = http.createServer(async (req, res) => {
       });
       persistState();
       broadcast('notification', notif);
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true, alert: newAlert, notification: notif });
       return;
     }
@@ -522,7 +584,7 @@ const server = http.createServer(async (req, res) => {
         villageScope: target.villageScope,
       });
       persistState();
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -539,7 +601,7 @@ const server = http.createServer(async (req, res) => {
       state.tokenCounter += 1;
       const tokenNumber = state.tokenCounter;
       persistState();
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true, tokenNumber, alertId });
       return;
     }
@@ -587,7 +649,7 @@ const server = http.createServer(async (req, res) => {
       });
       persistState();
       broadcast('notification', notif);
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true, update: upd, notification: notif });
       return;
     }
@@ -627,7 +689,7 @@ const server = http.createServer(async (req, res) => {
         villageScope: 'ALL',
       });
       persistState();
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true, product: prod });
       return;
     }
@@ -652,6 +714,8 @@ const server = http.createServer(async (req, res) => {
         deliveryAddress: String(body.deliveryAddress || 'Village Main Road'),
         customerName: String(body.customerName || 'Village Resident'),
         customerPhone: String(body.customerPhone || '—'),
+        customerEmail: body.customerEmail ? String(body.customerEmail).trim() : '',
+        villageName: body.villageName ? String(body.villageName).trim() : '',
         volunteerName: 'Ravi Kumar (Village Volunteer)',
         volunteerPhone: '9848011223',
         etaMinutes: 18,
@@ -679,7 +743,7 @@ const server = http.createServer(async (req, res) => {
       state.notifications = [notif, ...state.notifications].slice(0, 60);
       persistState();
       broadcast('notification', notif);
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true, order: newOrder, notification: notif });
       return;
     }
@@ -730,7 +794,7 @@ const server = http.createServer(async (req, res) => {
       });
       persistState();
       broadcast('notification', notif);
-      broadcast('state', { ...state, clients: sseClients.size });
+      broadcastState();
       sendJson(res, 200, { ok: true, order, notification: notif });
       return;
     }

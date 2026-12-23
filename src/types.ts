@@ -165,6 +165,18 @@ export interface OrderItemSnapshot {
   emoji: string;
 }
 
+export interface UserProfile {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  authMethod: 'phone' | 'email';
+  villageName: string;
+  wardName: string;
+  houseAddress: string;
+  registeredAt: number;
+}
+
 export interface Order {
   id: string;
   items: OrderItemSnapshot[];
@@ -176,6 +188,8 @@ export interface Order {
   deliveryAddress: string;
   customerName: string;
   customerPhone: string;
+  customerEmail?: string;
+  villageName?: string;
   volunteerName: string;
   volunteerPhone: string;
   etaMinutes: number;

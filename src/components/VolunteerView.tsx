@@ -13,6 +13,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Trash2,
+  Users,
 } from 'lucide-react';
 import type {
   AuditEntry,
@@ -22,11 +23,13 @@ import type {
   Shop,
   StaffSession,
   UpdateCategory,
+  UserProfile,
   WelfareType,
 } from '../types';
 import { UI } from '../i18n/translations';
 import { EXTRA_UI } from '../i18n/extraStrings';
 import { ROLE_UI } from '../i18n/roleStrings';
+import { AUTH_UI } from '../i18n/authStrings';
 import {
   formatCurrency,
   formatScheduledDateTime,
@@ -44,6 +47,7 @@ interface VolunteerViewProps {
   orders: Order[];
   scheduledBroadcasts: ScheduledBroadcast[];
   auditLog: AuditEntry[];
+  registeredUsers: UserProfile[];
   serverConnected: boolean;
   connectedDevices: number;
   onLogout: () => void;
@@ -84,6 +88,7 @@ export function VolunteerView({
   orders,
   scheduledBroadcasts,
   auditLog,
+  registeredUsers,
   serverConnected,
   connectedDevices,
   onLogout,
@@ -98,6 +103,7 @@ export function VolunteerView({
   const t = UI[language];
   const ex = EXTRA_UI[language];
   const ru = ROLE_UI[language];
+  const au = AUTH_UI[language];
 
   // Welfare alert form
   const [alertType, setAlertType] = useState<WelfareType>(
@@ -517,7 +523,12 @@ export function VolunteerView({
                         #{order.id} • {formatCurrency(order.total)}
                       </div>
                       <div className="truncate text-xs text-[#5C645E]">
-                        {order.customerName} — {order.status.replace(/_/g, ' ')}
+                        <strong>{order.customerName}</strong>
+                        {order.customerPhone && order.customerPhone !== '—' ? ` • ${order.customerPhone}` : ''}
+                        {order.customerEmail ? ` • ${order.customerEmail}` : ''}
+                      </div>
+                      <div className="truncate text-[11px] text-[#7A827C]">
+                        {order.deliveryAddress} — {order.status.replace(/_/g, ' ')}
                       </div>
                     </div>
                     <button
@@ -596,35 +607,67 @@ export function VolunteerView({
         </div>
       </div>
 
-      {/* Transparency Audit Log */}
-      <section className="elder-card rounded-3xl border border-[#E8E4DC] bg-white p-5 shadow-xs">
-        <h2 className="flex items-center gap-2 text-base font-extrabold text-[#1A1D1B]">
-          <History className="h-4 w-4 text-[#146C43]" />
-          {ru.auditLogTitle}
-        </h2>
-        {auditLog.length === 0 ? (
-          <p className="mt-2 text-xs text-[#5C645E]">{ru.noAuditYet}</p>
-        ) : (
-          <div className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
-            {auditLog.map((entry) => (
-              <div
-                key={entry.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F8F7F4] px-3.5 py-2.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <span className="font-bold text-[#1A1D1B]">{entry.summary}</span>
-                  <div className="mt-0.5 text-[11px] text-[#5C645E]">
-                    {entry.actorName} ({entry.actorRole}) • {entry.villageScope === 'ALL' ? ru.allVillagesOption : entry.villageScope}
+      {/* Transparency Audit Log & Registered Villagers */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="elder-card rounded-3xl border border-[#E8E4DC] bg-white p-5 shadow-xs">
+          <h2 className="flex items-center gap-2 text-base font-extrabold text-[#1A1D1B]">
+            <Users className="h-4 w-4 text-[#146C43]" />
+            {au.registeredUsersTitle} ({registeredUsers.length})
+          </h2>
+          {registeredUsers.length === 0 ? (
+            <p className="mt-2 text-xs text-[#5C645E]">{au.noUsersYet}</p>
+          ) : (
+            <div className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
+              {registeredUsers.map((u) => (
+                <div
+                  key={u.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F8F7F4] px-3.5 py-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-extrabold text-[#1A1D1B]">{u.name}</span>
+                    <div className="mt-0.5 text-[11px] text-[#5C645E]">
+                      {u.phone ? `+91 ${u.phone}` : u.email}
+                      {u.villageName ? ` • ${u.villageName}` : ''}
+                    </div>
                   </div>
+                  <span className="shrink-0 rounded-md bg-[#E7F4ED] px-2 py-0.5 text-[10px] font-bold text-[#146C43] uppercase">
+                    {u.authMethod}
+                  </span>
                 </div>
-                <span className="shrink-0 text-[11px] font-medium text-[#7A827C]">
-                  {formatTimeShort(entry.timestamp, language)}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="elder-card rounded-3xl border border-[#E8E4DC] bg-white p-5 shadow-xs">
+          <h2 className="flex items-center gap-2 text-base font-extrabold text-[#1A1D1B]">
+            <History className="h-4 w-4 text-[#146C43]" />
+            {ru.auditLogTitle}
+          </h2>
+          {auditLog.length === 0 ? (
+            <p className="mt-2 text-xs text-[#5C645E]">{ru.noAuditYet}</p>
+          ) : (
+            <div className="mt-3 max-h-60 space-y-2 overflow-y-auto pr-1">
+              {auditLog.map((entry) => (
+                <div
+                  key={entry.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F8F7F4] px-3.5 py-2.5 text-xs"
+                >
+                  <div className="min-w-0">
+                    <span className="font-bold text-[#1A1D1B]">{entry.summary}</span>
+                    <div className="mt-0.5 text-[11px] text-[#5C645E]">
+                      {entry.actorName} ({entry.actorRole}) • {entry.villageScope === 'ALL' ? ru.allVillagesOption : entry.villageScope}
+                    </div>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-medium text-[#7A827C]">
+                    {formatTimeShort(entry.timestamp, language)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

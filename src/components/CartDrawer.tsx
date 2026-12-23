@@ -1,7 +1,8 @@
-import { useState } from 'react';
-import { Banknote, HandHeart, Minus, Plus, ShoppingBasket, Smartphone, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Banknote, HandHeart, Mail, Minus, Phone, Plus, ShoppingBasket, Smartphone, Trash2, UserCheck, X } from 'lucide-react';
 import type { CartItem, Language, PaymentMethod, Product } from '../types';
 import { UI } from '../i18n/translations';
+import { AUTH_UI } from '../i18n/authStrings';
 import { formatCurrency, tLoc } from '../utils/helpers';
 
 interface CartDrawerProps {
@@ -12,11 +13,13 @@ interface CartDrawerProps {
   products: Product[];
   defaultName: string;
   defaultPhone: string;
+  defaultEmail?: string;
   defaultAddress: string;
   onUpdateCart: (productId: string, delta: number) => void;
   onPlaceOrder: (payload: {
     customerName: string;
     customerPhone: string;
+    customerEmail?: string;
     deliveryAddress: string;
     paymentMethod: PaymentMethod;
     notes: string;
@@ -32,17 +35,29 @@ export function CartDrawer({
   products,
   defaultName,
   defaultPhone,
+  defaultEmail = '',
   defaultAddress,
   onUpdateCart,
   onPlaceOrder,
   onBrowseMarket,
 }: CartDrawerProps) {
   const t = UI[language];
+  const au = AUTH_UI[language];
   const [name, setName] = useState(defaultName);
   const [phone, setPhone] = useState(defaultPhone);
+  const [email, setEmail] = useState(defaultEmail);
   const [address, setAddress] = useState(defaultAddress);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
   const [notes, setNotes] = useState('');
+
+  // Keep checkout auto-filled with latest registered user & selected village
+  useEffect(() => {
+    if (!open) return;
+    setName(defaultName);
+    setPhone(defaultPhone);
+    setEmail(defaultEmail);
+    setAddress(defaultAddress);
+  }, [open, defaultName, defaultPhone, defaultEmail, defaultAddress]);
 
   if (!open) return null;
 
@@ -61,6 +76,7 @@ export function CartDrawer({
     onPlaceOrder({
       customerName: name.trim() || 'Village Resident',
       customerPhone: phone.trim() || '—',
+      customerEmail: email.trim(),
       deliveryAddress: address.trim() || defaultAddress,
       paymentMethod,
       notes: notes.trim(),
@@ -155,7 +171,15 @@ export function CartDrawer({
 
               {/* Delivery Details */}
               <div className="space-y-3 rounded-2xl border border-[#E8E4DC] bg-white p-4">
-                <h3 className="text-sm font-extrabold text-[#1A1D1B]">{t.deliveryDetails}</h3>
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-extrabold text-[#1A1D1B]">{t.deliveryDetails}</h3>
+                  {(defaultPhone || defaultEmail) && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#E7F4ED] px-2 py-0.5 text-[10px] font-bold text-[#146C43]">
+                      <UserCheck className="h-3 w-3" />
+                      {au.orderingAsLabel}
+                    </span>
+                  )}
+                </div>
                 <input
                   type="text"
                   required
@@ -164,13 +188,28 @@ export function CartDrawer({
                   placeholder={t.fullName}
                   className="w-full rounded-xl border border-[#E8E4DC] bg-[#F8F7F4] px-3.5 py-2.5 text-sm outline-none focus:border-[#146C43]"
                 />
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder={t.phoneNumber}
-                  className="w-full rounded-xl border border-[#E8E4DC] bg-[#F8F7F4] px-3.5 py-2.5 text-sm outline-none focus:border-[#146C43]"
-                />
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="relative">
+                    <Phone className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7A827C]" />
+                    <input
+                      type="tel"
+                      value={phone}
+                      onChange={(e) => setPhone(e.target.value)}
+                      placeholder={t.phoneNumber}
+                      className="w-full rounded-xl border border-[#E8E4DC] bg-[#F8F7F4] py-2.5 pl-8 pr-3 text-sm outline-none focus:border-[#146C43]"
+                    />
+                  </div>
+                  <div className="relative">
+                    <Mail className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7A827C]" />
+                    <input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder={au.emailTab}
+                      className="w-full rounded-xl border border-[#E8E4DC] bg-[#F8F7F4] py-2.5 pl-8 pr-3 text-sm outline-none focus:border-[#146C43]"
+                    />
+                  </div>
+                </div>
                 <input
                   type="text"
                   required

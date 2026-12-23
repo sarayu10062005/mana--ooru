@@ -1,7 +1,8 @@
-import { Bell, BellRing, ChevronDown, Eye, Globe2, MapPin, ShieldCheck, ShoppingBasket } from 'lucide-react';
-import type { Language, StaffSession } from '../types';
+import { Bell, BellRing, ChevronDown, Eye, Globe2, MapPin, ShieldCheck, ShoppingBasket, UserRound } from 'lucide-react';
+import type { Language, StaffSession, UserProfile } from '../types';
 import { UI } from '../i18n/translations';
 import { ROLE_UI } from '../i18n/roleStrings';
+import { AUTH_UI } from '../i18n/authStrings';
 
 interface HeaderProps {
   language: Language;
@@ -23,6 +24,8 @@ interface HeaderProps {
   connectedDevices?: number;
   staffSession?: StaffSession | null;
   onOpenStaffLogin: () => void;
+  userProfile?: UserProfile | null;
+  onOpenProfile: () => void;
 }
 
 const LANG_OPTIONS: { code: Language; label: string }[] = [
@@ -51,9 +54,12 @@ export function Header({
   connectedDevices = 0,
   staffSession = null,
   onOpenStaffLogin,
+  userProfile = null,
+  onOpenProfile,
 }: HeaderProps) {
   const t = UI[language];
   const ru = ROLE_UI[language];
+  const au = AUTH_UI[language];
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#E8E4DC] bg-[#F8F7F4]/92 backdrop-blur-md">
@@ -132,6 +138,19 @@ export function Header({
           >
             <Eye className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">{elderMode ? t.elderModeOn : t.elderMode}</span>
+          </button>
+
+          {/* Resident Profile Button */}
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            title={userProfile ? userProfile.name : au.signInBtn}
+            className="flex items-center gap-1 rounded-full border border-[#E8E4DC] bg-white px-2.5 py-1.5 text-xs font-bold text-[#1A1D1B] shadow-xs transition hover:border-[#146C43]/50"
+          >
+            <UserRound className="h-3.5 w-3.5 text-[#146C43]" />
+            <span className="hidden max-w-[78px] truncate lg:inline">
+              {userProfile ? userProfile.name.split(' ')[0] : au.guestLabel}
+            </span>
           </button>
 
           {/* Staff / Volunteer Button */}

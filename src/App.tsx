@@ -17,6 +17,7 @@ import type {
   StaffRole,
   StaffSession,
   UpdateCategory,
+  UserProfile,
   VillageOption,
   VillageUpdate,
   WelfareAlert,
@@ -26,6 +27,7 @@ import { EMERGENCY_CONTACTS, INITIAL_STATE } from './data/seedData';
 import { UI } from './i18n/translations';
 import { EXTRA_UI } from './i18n/extraStrings';
 import { ROLE_UI } from './i18n/roleStrings';
+import { AUTH_UI } from './i18n/authStrings';
 import {
   formatScheduledDateTime,
   getNextRepeatTime,
@@ -51,10 +53,12 @@ import { VolunteerView } from './components/VolunteerView';
 import { VillageSelectorModal } from './components/VillageSelectorModal';
 import { ReminderModal, type ReminderDraft } from './components/ReminderModal';
 import { StaffLoginModal } from './components/StaffLoginModal';
+import { ResidentAuthModal } from './components/ResidentAuthModal';
 
 const STORAGE_KEY = 'mana-ooru-state-v2';
 const PREFS_KEY = 'mana-ooru-device-prefs-v2';
 const STAFF_KEY = 'mana-ooru-staff-session-v1';
+const USER_KEY = 'mana-ooru-user-profile-v1';
 const CHANNEL_NAME = 'mana-ooru-sync-v2';
 const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
 const apiUrl = (path: string) => `${API_BASE}${path}`;
@@ -68,9 +72,18 @@ const OFFLINE_DEMO_PINS: Record<StaffRole, { pin: string; name: string }> = {
 
 function matchesVillage(scope: string | undefined, activeVillage: string): boolean {
   if (!scope || scope === 'ALL') return true;
-  const s = scope.toLowerCase();
-  const v = activeVillage.toLowerCase();
+  const s = scope.trim().toLowerCase();
+  const v = activeVillage.trim().toLowerCase();
   return s === v || s.includes(v) || v.includes(s);
+}
+
+function loadUserProfile(): UserProfile | null {
+  try {
+    const raw = localStorage.getItem(USER_KEY);
+    return raw ? (JSON.parse(raw) as UserProfile) : null;
+  } catch {
+    return null;
+  }
 }
 
 function loadStaffSession(): StaffSession | null {
@@ -191,6 +204,9 @@ export function App() {
   const [connectedDevices, setConnectedDevices] = useState(1);
   const [staffSession, setStaffSession] = useState<StaffSession | null>(loadStaffSession);
   const [staffLoginOpen, setStaffLoginOpen] = useState(false);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(loadUserProfile);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [registeredUsers, setRegisteredUsers] = useState<UserProfile[]>([]);
   const [scheduledBroadcasts, setScheduledBroadcasts] = useState<ScheduledBroadcast[]>([]);
   const [auditLog, setAuditLog] = useState<AuditEntry[]>([]);
 
@@ -218,9 +234,42 @@ export function App() {
     }
   }, [staffSession]);
 
+  useEffect(() => {
+    try {
+      if (userProfile) {
+        localStorage.setItem(USER_KEY, JSON.stringify(userProfile));
+      } else {
+        localStorage.removeItem(USER_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }, [userProfile]);
+
+  // Staff Panel fetches registered villagers directory from server (protected)
+  useEffect(() => {
+    if (!serverConnected || !staffSession) {
+      if (userProfile && staffSession) {
+        setRegisteredUsers([userProfile]);
+      } else {
+        setRegisteredUsers([]);
+      }
+      return;
+    }
+    fetch(apiUrl('/api/users'), { headers: { 'X-Staff-Token': staffSession.token } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.ok && Array.isArray(data.users)) {
+          setRegisteredUsers(data.users);
+        }
+      })
+      .catch(() => undefined);
+  }, [serverConnected, staffSession, userProfile]);
+
   const t = UI[state.language];
   const ex = EXTRA_UI[state.language];
   const ru = ROLE_UI[state.language];
+  const au = AUTH_UI[state.language];
 
   const activeVillageName = devicePrefs.selectedVillageName || state.villageName;
   const activeWardName = devicePrefs.selectedWardName || state.wardName;
@@ -570,9 +619,53 @@ export function App() {
 
   const handleConfirmLanguage = () => {
     setState((prev) => ({ ...prev, languageChosen: true }));
-    if (!devicePrefs.selectedVillageName) {
-      setVillageModalOpen(true);
+    // Next step after language selection is Resident Registration (so we know who is ordering!)
+  };
+
+  const handleSubmitProfile = async (draft: Omit<UserProfile, 'id' | 'registeredAt'>) => {
+    const localProfile: UserProfile = {
+      id: userProfile?.id || `usr-${Date.now()}`,
+      ...draft,
+      villageName: activeVillageName,
+      wardName: activeWardName,
+      registeredAt: userProfile?.registeredAt || Date.now(),
+    };
+
+    const fullAddr = draft.houseAddress
+      ? `${draft.houseAddress}, ${activeWardName}, ${activeVillageName}`
+      : `${activeWardName}, ${activeVillageName}`;
+
+    setUserProfile(localProfile);
+    setState((prev) => ({
+      ...prev,
+      customerName: draft.name,
+      customerPhone: draft.phone,
+      deliveryAddress: fullAddr,
+    }));
+    setProfileModalOpen(false);
+    showToast(`${userProfile ? au.profileUpdatedToast : au.registeredToast} ${draft.name}`);
+
+    if (serverConnected) {
+      try {
+        const res = await fetch(apiUrl('/api/users/register'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(localProfile),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as { user?: UserProfile };
+          if (data.user) setUserProfile(data.user);
+        }
+      } catch {
+        // Offline safe — profile stays saved on device
+      }
     }
+  };
+
+  const handleSignOutUser = () => {
+    setUserProfile(null);
+    setProfileModalOpen(false);
+    setState((prev) => ({ ...prev, customerName: '', customerPhone: '' }));
   };
 
   const handleStaffLogin = async (role: StaffRole, pin: string): Promise<{ ok: boolean; error?: string }> => {
@@ -636,27 +729,42 @@ export function App() {
       selectedVillageName: village.name,
       selectedWardName: ward,
     }));
+    setUserProfile((prev) =>
+      prev ? { ...prev, villageName: village.name, wardName: ward } : prev
+    );
     setState((prev) => ({
       ...prev,
       villageName: label,
       wardName: ward,
-      deliveryAddress: `${ward}, ${village.name}`,
+      deliveryAddress: userProfile?.houseAddress
+        ? `${userProfile.houseAddress}, ${ward}, ${village.name}`
+        : `${ward}, ${village.name}`,
     }));
     showToast(`${ex.villageUpdatedToast} ${village.name}`);
   };
 
   const handleAddCustomVillage = (village: VillageOption, ward: string) => {
-    setDevicePrefs((prev) => ({
-      ...prev,
-      customVillages: [village, ...prev.customVillages],
-      selectedVillageName: village.name,
-      selectedWardName: ward,
-    }));
+    setDevicePrefs((prev) => {
+      const exists = prev.customVillages.some(
+        (v) => v.name.toLowerCase() === village.name.toLowerCase() && v.pincode === village.pincode
+      );
+      return {
+        ...prev,
+        customVillages: exists ? prev.customVillages : [village, ...prev.customVillages],
+        selectedVillageName: village.name,
+        selectedWardName: ward,
+      };
+    });
+    setUserProfile((prev) =>
+      prev ? { ...prev, villageName: village.name, wardName: ward } : prev
+    );
     setState((prev) => ({
       ...prev,
       villageName: `${village.name} (${village.district})`,
       wardName: ward,
-      deliveryAddress: `${ward}, ${village.name}`,
+      deliveryAddress: userProfile?.houseAddress
+        ? `${userProfile.houseAddress}, ${ward}, ${village.name}`
+        : `${ward}, ${village.name}`,
     }));
     showToast(`${ex.villageUpdatedToast} ${village.name}`);
   };
@@ -749,6 +857,7 @@ export function App() {
   const handlePlaceOrder = async (payload: {
     customerName: string;
     customerPhone: string;
+    customerEmail?: string;
     deliveryAddress: string;
     paymentMethod: PaymentMethod;
     notes: string;
@@ -786,7 +895,7 @@ export function App() {
         const res = await fetch(apiUrl('/api/orders'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...payload, items: snapshots }),
+          body: JSON.stringify({ ...payload, villageName: activeVillageName, items: snapshots }),
         });
         if (res.ok) {
           showToast(t.orderSuccessTitle);
@@ -810,6 +919,8 @@ export function App() {
       deliveryAddress: payload.deliveryAddress,
       customerName: payload.customerName,
       customerPhone: payload.customerPhone,
+      customerEmail: payload.customerEmail || '',
+      villageName: activeVillageName,
       volunteerName: 'Ravi Kumar (Village Volunteer)',
       volunteerPhone: '9848011223',
       etaMinutes: 18,
@@ -1230,6 +1341,8 @@ export function App() {
             setStaffLoginOpen(true);
           }
         }}
+        userProfile={userProfile}
+        onOpenProfile={() => setProfileModalOpen(true)}
       />
 
       <BottomNav
@@ -1314,6 +1427,7 @@ export function App() {
               orders={state.orders}
               scheduledBroadcasts={scheduledBroadcasts}
               auditLog={auditLog}
+              registeredUsers={registeredUsers}
               serverConnected={serverConnected}
               connectedDevices={connectedDevices}
               onLogout={handleStaffLogout}
@@ -1398,6 +1512,22 @@ export function App() {
         />
       )}
 
+      {/* Mandatory First-Open Resident Registration (Phone or Email) + Profile Editor */}
+      {state.languageChosen && (!userProfile || profileModalOpen) && (
+        <ResidentAuthModal
+          open={true}
+          required={!userProfile}
+          onClose={() => setProfileModalOpen(false)}
+          language={state.language}
+          existingProfile={userProfile}
+          villageName={activeVillageName}
+          wardName={activeWardName}
+          onOpenVillagePicker={() => setVillageModalOpen(true)}
+          onSubmitProfile={handleSubmitProfile}
+          onSignOut={userProfile ? handleSignOutUser : undefined}
+        />
+      )}
+
       {/* Searchable Village Selector Modal */}
       <VillageSelectorModal
         open={villageModalOpen}
@@ -1447,9 +1577,14 @@ export function App() {
         language={state.language}
         cart={state.cart}
         products={state.products}
-        defaultName={state.customerName}
-        defaultPhone={state.customerPhone}
-        defaultAddress={state.deliveryAddress}
+        defaultName={userProfile?.name || state.customerName}
+        defaultPhone={userProfile?.phone || state.customerPhone}
+        defaultEmail={userProfile?.email || ''}
+        defaultAddress={
+          userProfile?.houseAddress
+            ? `${userProfile.houseAddress}, ${activeWardName}, ${activeVillageName}`
+            : state.deliveryAddress || `${activeWardName}, ${activeVillageName}`
+        }
         onUpdateCart={handleUpdateCart}
         onPlaceOrder={handlePlaceOrder}
         onBrowseMarket={() => setActiveTab('market')}
