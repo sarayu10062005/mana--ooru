@@ -1,7 +1,43 @@
 import type { VillageOption } from '../types';
 
 export const VILLAGE_DIRECTORY: VillageOption[] = [
-  // Telangana
+  // Telangana — Jogulamba Gadwal & small villages
+  {
+    id: 'tg-shantinagar-gadwal',
+    name: 'Shantinagar (Shanthinagar)',
+    mandal: 'Waddepally',
+    district: 'Jogulamba Gadwal',
+    state: 'Telangana',
+    pincode: '509126',
+    wards: ['Ward 1 • Main Road', 'Ward 2 • Subcentre Road', 'Ward 3 • Temple Street', 'Ward 4 • Colony'],
+  },
+  {
+    id: 'tg-waddepally-gadwal',
+    name: 'Waddepally',
+    mandal: 'Waddepally',
+    district: 'Jogulamba Gadwal',
+    state: 'Telangana',
+    pincode: '509126',
+    wards: ['Ward 1 • Main Road', 'Ward 2 • Bus Stand', 'Ward 3 • Panchayat Street'],
+  },
+  {
+    id: 'tg-rajoli-gadwal',
+    name: 'Rajoli',
+    mandal: 'Rajoli',
+    district: 'Jogulamba Gadwal',
+    state: 'Telangana',
+    pincode: '509126',
+    wards: ['Ward 1 • Main Bazaar', 'Ward 2 • River Road', 'Ward 3 • School Street'],
+  },
+  {
+    id: 'tg-alampur-gadwal',
+    name: 'Alampur',
+    mandal: 'Alampur',
+    district: 'Jogulamba Gadwal',
+    state: 'Telangana',
+    pincode: '509152',
+    wards: ['Ward 1 • Jogulamba Temple Rd', 'Ward 2 • Main Road', 'Ward 3 • Colony'],
+  },
   {
     id: 'tg-rampur',
     name: 'Rampur',

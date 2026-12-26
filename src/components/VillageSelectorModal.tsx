@@ -1,9 +1,12 @@
-import { useMemo, useState } from 'react';
-import { Check, Globe2, Loader2, MapPin, PlusCircle, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Globe2, Loader2, LocateFixed, MapPin, PlusCircle, Search, X } from 'lucide-react';
 import type { Language, VillageOption } from '../types';
 import { VILLAGE_DIRECTORY, VILLAGE_STATES } from '../data/villages';
 import { EXTRA_UI } from '../i18n/extraStrings';
 import { AUTH_UI } from '../i18n/authStrings';
+
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+const apiUrl = (path: string) => `${API_BASE}${path}`;
 
 interface VillageSelectorModalProps {
   open: boolean;
@@ -24,6 +27,17 @@ interface PostalPostOffice {
   Pincode?: string;
 }
 
+type OnlineVillageOption = VillageOption & { source?: 'osm' | 'postal' };
+
+function cleanQuery(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b(near|village|vill|gram|gp|mandal|mdl|dist|district|taluk|tehsil|block|pin|pincode)\b/gi, ' ')
+    .replace(/[^a-z0-9\s-]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function VillageSelectorModal({
   open,
   onClose,
@@ -41,10 +55,13 @@ export function VillageSelectorModal({
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [expandedVillageId, setExpandedVillageId] = useState<string | null>(null);
 
-  // Live India Post online search state (finds ANY village in India by PIN or name!)
-  const [onlineResults, setOnlineResults] = useState<VillageOption[]>([]);
+  // Live merged OpenStreetMap + India Post search state
+  const [onlineResults, setOnlineResults] = useState<OnlineVillageOption[]>([]);
   const [onlineLoading, setOnlineLoading] = useState(false);
   const [onlineStatus, setOnlineStatus] = useState<'idle' | 'done' | 'empty' | 'error'>('idle');
+  const [gpsLoading, setGpsLoading] = useState(false);
+  const [gpsError, setGpsError] = useState('');
+  const searchSeqRef = useRef(0);
 
   // Custom village fields
   const [customName, setCustomName] = useState('');
@@ -65,37 +82,54 @@ export function VillageSelectorModal({
   );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const cleaned = cleanQuery(query);
+    const words = cleaned.split(' ').filter(Boolean);
     return allVillages.filter((v) => {
       if (selectedState !== 'ALL' && v.state !== selectedState) return false;
-      if (!q) return true;
-      return (
-        v.name.toLowerCase().includes(q) ||
-        v.mandal.toLowerCase().includes(q) ||
-        v.district.toLowerCase().includes(q) ||
-        v.state.toLowerCase().includes(q) ||
-        v.pincode.includes(q)
-      );
+      if (words.length === 0) return true;
+      const hay = `${v.name} ${v.mandal} ${v.district} ${v.state} ${v.pincode}`.toLowerCase();
+      return words.every((w) => hay.includes(w));
     });
   }, [allVillages, selectedState, query]);
 
-  if (!open) return null;
+  const runOnlineSearch = useCallback(async (rawInput: string) => {
+    const q = rawInput.trim();
+    const cleaned = cleanQuery(q);
+    if (cleaned.length < 3) {
+      setOnlineResults([]);
+      setOnlineStatus('idle');
+      return;
+    }
 
-  const isExactCurrent = (v: VillageOption) =>
-    currentVillageName.trim().toLowerCase() === v.name.trim().toLowerCase();
-
-  const handleOnlineSearch = async () => {
-    const q = query.trim();
-    if (q.length < 3) return;
+    const seq = ++searchSeqRef.current;
     setOnlineLoading(true);
     setOnlineStatus('idle');
-    setOnlineResults([]);
 
+    // 1. Try our own backend proxy first (merges OpenStreetMap Nominatim + India Post, zero CORS issues!)
     try {
-      const isPin = /^\d{6}$/.test(q);
+      const serverRes = await fetch(apiUrl(`/api/locations/search?q=${encodeURIComponent(q)}`));
+      if (serverRes.ok) {
+        const data = (await serverRes.json()) as { ok?: boolean; locations?: OnlineVillageOption[] };
+        if (seq !== searchSeqRef.current) return;
+        const list = Array.isArray(data.locations) ? data.locations : [];
+        if (list.length > 0) {
+          setOnlineResults(list);
+          setOnlineStatus('done');
+          setOnlineLoading(false);
+          return;
+        }
+      }
+    } catch {
+      // Fall through to direct India Post API (works even without backend!)
+    }
+
+    // 2. Fallback: Direct India Post lookup (great for PIN codes & single post-office names)
+    try {
+      const isPin = /^\d{6}$/.test(cleaned);
+      const words = cleaned.split(' ').filter(Boolean);
       const endpoint = isPin
-        ? `https://api.postalpincode.in/pincode/${q}`
-        : `https://api.postalpincode.in/postoffice/${encodeURIComponent(q)}`;
+        ? `https://api.postalpincode.in/pincode/${cleaned}`
+        : `https://api.postalpincode.in/postoffice/${encodeURIComponent(words[0] || cleaned)}`;
 
       const res = await fetch(endpoint);
       if (!res.ok) throw new Error('Lookup failed');
@@ -103,32 +137,103 @@ export function VillageSelectorModal({
         Status: string;
         PostOffice: PostalPostOffice[] | null;
       }>;
+      if (seq !== searchSeqRef.current) return;
 
       const list = data?.[0]?.Status === 'Success' && Array.isArray(data[0].PostOffice)
         ? data[0].PostOffice
         : [];
 
-      if (list.length === 0) {
+      const extraWords = words.slice(1);
+      const refined = !isPin && extraWords.length > 0
+        ? list.filter((po) => {
+            const hay = `${po.Name} ${po.Block || ''} ${po.District || ''} ${po.State || ''} ${po.Pincode || ''}`.toLowerCase();
+            return extraWords.some((w) => hay.includes(w) || (w.length >= 4 && hay.includes(w.slice(0, 4))));
+          })
+        : list;
+
+      const finalArr = refined.length > 0 ? refined : list;
+
+      if (finalArr.length === 0) {
+        setOnlineResults([]);
         setOnlineStatus('empty');
       } else {
-        const mapped: VillageOption[] = list.slice(0, 20).map((po, idx) => ({
-          id: `in-${po.Pincode || q}-${po.Name}-${idx}`,
+        const mapped: OnlineVillageOption[] = finalArr.slice(0, 20).map((po, idx) => ({
+          id: `in-${po.Pincode || cleaned}-${po.Name}-${idx}`,
           name: po.Name,
           mandal: po.Block && po.Block !== 'NA' ? po.Block : po.District,
           district: po.District,
           state: po.State,
-          pincode: po.Pincode || (isPin ? q : '—'),
+          pincode: po.Pincode || (isPin ? cleaned : '—'),
           wards: ['Ward 1 • Main Road', 'Ward 2 • Temple Street', 'Ward 3 • School Road', 'Ward 4 • Colony'],
+          source: 'postal',
           isCustom: true,
         }));
         setOnlineResults(mapped);
         setOnlineStatus('done');
       }
     } catch {
+      if (seq !== searchSeqRef.current) return;
       setOnlineStatus('error');
     } finally {
-      setOnlineLoading(false);
+      if (seq === searchSeqRef.current) setOnlineLoading(false);
     }
+  }, []);
+
+  // Auto-search while user types (debounced 450ms) so small villages appear automatically!
+  useEffect(() => {
+    if (!open || showCustomForm) return;
+    const cleaned = cleanQuery(query);
+    if (cleaned.length < 3) {
+      setOnlineResults([]);
+      setOnlineStatus('idle');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      runOnlineSearch(query);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [query, open, showCustomForm, runOnlineSearch]);
+
+  if (!open) return null;
+
+  const isExactCurrent = (v: VillageOption) =>
+    currentVillageName.trim().toLowerCase() === v.name.trim().toLowerCase();
+
+  const handleUseGps = () => {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      setGpsError(au.gpsFailed);
+      return;
+    }
+    setGpsLoading(true);
+    setGpsError('');
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const { latitude, longitude } = pos.coords;
+          const res = await fetch(apiUrl(`/api/locations/reverse?lat=${latitude}&lon=${longitude}`));
+          if (res.ok) {
+            const data = (await res.json()) as { ok?: boolean; location?: OnlineVillageOption };
+            if (data.ok && data.location) {
+              setOnlineResults([data.location]);
+              setOnlineStatus('done');
+              setQuery(data.location.name);
+              setGpsLoading(false);
+              return;
+            }
+          }
+          setGpsError(au.gpsFailed);
+        } catch {
+          setGpsError(au.gpsFailed);
+        } finally {
+          setGpsLoading(false);
+        }
+      },
+      () => {
+        setGpsLoading(false);
+        setGpsError(au.gpsFailed);
+      },
+      { enableHighAccuracy: false, timeout: 10000 }
+    );
   };
 
   const handleCustomSubmit = (e: React.FormEvent) => {
@@ -154,7 +259,7 @@ export function VillageSelectorModal({
     onClose();
   };
 
-  const renderVillageCard = (v: VillageOption, isOnlineResult = false) => {
+  const renderVillageCard = (v: OnlineVillageOption, isOnlineResult = false) => {
     const isCurrent = isExactCurrent(v);
     const isExpanded = expandedVillageId === v.id;
     return (
@@ -170,7 +275,6 @@ export function VillageSelectorModal({
           <button
             type="button"
             onClick={() => {
-              // Selecting a village directly picks Ward 1 immediately so ANY village is 1-tap selectable!
               if (isOnlineResult) {
                 onAddCustomVillage(v, v.wards[0]);
               } else {
@@ -183,8 +287,14 @@ export function VillageSelectorModal({
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-extrabold text-[#1A1D1B]">{v.name}</span>
               {isOnlineResult && (
-                <span className="rounded-full bg-[#EEF6FF] px-2 py-0.5 text-[10px] font-bold text-[#1D4ED8]">
-                  India Post
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    v.source === 'osm'
+                      ? 'bg-[#E7F4ED] text-[#146C43]'
+                      : 'bg-[#EEF6FF] text-[#1D4ED8]'
+                  }`}
+                >
+                  {v.source === 'osm' ? 'Map' : 'India Post'}
                 </span>
               )}
               {!isOnlineResult && v.isCustom && (
@@ -295,7 +405,7 @@ export function VillageSelectorModal({
           </button>
         </div>
 
-        {/* Search & State Filter */}
+        {/* Search, GPS & State Filter */}
         <div className="space-y-2.5 border-b border-[#E8E4DC] bg-white px-4 py-3">
           <div className="flex gap-2">
             <div className="relative flex-1">
@@ -305,15 +415,15 @@ export function VillageSelectorModal({
                 value={query}
                 onChange={(e) => {
                   setQuery(e.target.value);
-                  setOnlineStatus('idle');
+                  setGpsError('');
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && query.trim().length >= 3) {
+                  if (e.key === 'Enter' && cleanQuery(query).length >= 3) {
                     e.preventDefault();
-                    handleOnlineSearch();
+                    runOnlineSearch(query);
                   }
                 }}
-                placeholder={ex.searchVillagePlaceholder}
+                placeholder={au.typeMoreHint}
                 className="w-full rounded-xl border border-[#E8E4DC] bg-[#F8F7F4] py-2.5 pl-9 pr-8 text-sm outline-none focus:border-[#146C43] focus:ring-2 focus:ring-[#146C43]/15"
               />
               {query && (
@@ -323,6 +433,7 @@ export function VillageSelectorModal({
                     setQuery('');
                     setOnlineResults([]);
                     setOnlineStatus('idle');
+                    setGpsError('');
                   }}
                   className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7A827C] hover:text-[#1A1D1B]"
                 >
@@ -333,17 +444,34 @@ export function VillageSelectorModal({
 
             <button
               type="button"
-              onClick={handleOnlineSearch}
-              disabled={onlineLoading || query.trim().length < 3}
+              onClick={() => runOnlineSearch(query)}
+              disabled={onlineLoading || cleanQuery(query).length < 3}
               title={au.searchOnlineBtn}
               className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#1E40AF] disabled:opacity-45"
             >
               {onlineLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Globe2 className="h-4 w-4" />}
-              <span className="hidden sm:inline">India Post</span>
+              <span className="hidden sm:inline">Search</span>
             </button>
           </div>
 
-          <p className="text-[11px] text-[#5C645E]">{au.quickSelectNote}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={handleUseGps}
+              disabled={gpsLoading}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#CBE6D6] bg-[#E7F4ED] px-3 py-1.5 text-xs font-bold text-[#146C43] transition hover:bg-[#146C43] hover:text-white disabled:opacity-60"
+            >
+              {gpsLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <LocateFixed className="h-3.5 w-3.5" />}
+              <span>{gpsLoading ? au.detectingGps : au.useGpsBtn}</span>
+            </button>
+            <p className="text-[11px] text-[#5C645E]">{au.quickSelectNote}</p>
+          </div>
+
+          {gpsError && (
+            <div className="rounded-xl border border-[#F3B8B8] bg-[#FFF0F0] px-3 py-1.5 text-[11px] font-semibold text-[#C92A2A]">
+              {gpsError}
+            </div>
+          )}
 
           <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
             <button
@@ -444,7 +572,7 @@ export function VillageSelectorModal({
             </form>
           ) : (
             <>
-              {/* Live India Post Lookup Status / Results */}
+              {/* Live Online Lookup Status / Results */}
               {onlineLoading && (
                 <div className="flex items-center justify-center gap-2 rounded-2xl border border-[#CFE0FF] bg-[#EEF6FF] p-3 text-xs font-bold text-[#1D4ED8]">
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -455,13 +583,13 @@ export function VillageSelectorModal({
               {onlineStatus === 'done' && onlineResults.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#1D4ED8]">
-                    {au.onlineResultsLabel} ({onlineResults.length})
+                    {au.liveMatchesLabel} ({onlineResults.length})
                   </div>
                   {onlineResults.map((v) => renderVillageCard(v, true))}
                 </div>
               )}
 
-              {onlineStatus === 'empty' && (
+              {onlineStatus === 'empty' && filtered.length === 0 && (
                 <div className="rounded-2xl border border-[#F8D8BC] bg-[#FFF8F1] p-3 text-xs font-semibold text-[#B45309]">
                   {au.onlineNoResults}
                 </div>
@@ -474,33 +602,21 @@ export function VillageSelectorModal({
               )}
 
               {/* Built-in + Saved Villages */}
-              {filtered.length === 0 ? (
+              {filtered.length === 0 && onlineResults.length === 0 && !onlineLoading ? (
                 <div className="space-y-3 rounded-2xl border border-dashed border-[#D8D2C6] bg-white p-6 text-center">
                   <p className="text-sm text-[#5C645E]">{ex.noVillageMatch}</p>
-                  <div className="flex flex-wrap justify-center gap-2">
-                    {query.trim().length >= 3 && (
-                      <button
-                        type="button"
-                        onClick={handleOnlineSearch}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-[#1D4ED8] px-4 py-2 text-xs font-bold text-white"
-                      >
-                        <Globe2 className="h-4 w-4" />
-                        {au.searchOnlineBtn}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomName(/^\d+$/.test(query.trim()) ? '' : query.trim());
-                        if (/^\d{6}$/.test(query.trim())) setCustomPincode(query.trim());
-                        setShowCustomForm(true);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-[#146C43] px-4 py-2 text-xs font-bold text-white"
-                    >
-                      <PlusCircle className="h-4 w-4" />
-                      {ex.addCustomVillageTitle}
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomName(/^\d+$/.test(query.trim()) ? '' : query.trim());
+                      if (/^\d{6}$/.test(query.trim())) setCustomPincode(query.trim());
+                      setShowCustomForm(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#146C43] px-4 py-2 text-xs font-bold text-white"
+                  >
+                    <PlusCircle className="h-4 w-4" />
+                    {ex.addCustomVillageTitle}
+                  </button>
                   <p className="text-[11px] text-[#7A827C]">{au.onlineHint}</p>
                 </div>
               ) : (
@@ -512,18 +628,7 @@ export function VillageSelectorModal({
 
         {/* Footer Add Custom Village Button */}
         {!showCustomForm && (
-          <div className="flex flex-wrap gap-2 border-t border-[#E8E4DC] bg-white px-4 py-3">
-            {query.trim().length >= 3 && (
-              <button
-                type="button"
-                onClick={handleOnlineSearch}
-                disabled={onlineLoading}
-                className="flex flex-1 items-center justify-center gap-1.5 rounded-2xl border border-[#CFE0FF] bg-[#EEF6FF] py-2.5 text-xs font-extrabold text-[#1D4ED8] hover:bg-[#1D4ED8] hover:text-white"
-              >
-                <Globe2 className="h-4 w-4" />
-                {au.searchOnlineBtn}
-              </button>
-            )}
+          <div className="border-t border-[#E8E4DC] bg-white px-4 py-3">
             <button
               type="button"
               onClick={() => {
@@ -531,7 +636,7 @@ export function VillageSelectorModal({
                 if (/^\d{6}$/.test(query.trim())) setCustomPincode(query.trim());
                 setShowCustomForm(true);
               }}
-              className="flex flex-1 items-center justify-center gap-2 rounded-2xl border border-[#146C43] bg-[#E7F4ED] py-2.5 text-xs font-extrabold text-[#146C43] transition hover:bg-[#146C43] hover:text-white sm:text-sm"
+              className="flex w-full items-center justify-center gap-2 rounded-2xl border border-[#146C43] bg-[#E7F4ED] py-2.5 text-xs font-extrabold text-[#146C43] transition hover:bg-[#146C43] hover:text-white sm:text-sm"
             >
               <PlusCircle className="h-4 w-4" />
               {ex.addCustomVillageTitle}

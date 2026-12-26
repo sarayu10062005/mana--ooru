@@ -285,6 +285,181 @@ setInterval(() => {
   broadcastState();
 }, 1000);
 
+// In-memory location lookup cache (respects OpenStreetMap Nominatim rate limits & speeds up repeat searches)
+const locationCache = new Map();
+const CACHE_TTL_MS = 1000 * 60 * 60 * 6; // 6 hours
+
+function normalizeLocationQuery(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\b(near|village|vill|gram|gp|mandal|mdl|dist|district|taluk|tehsil|block|pin|pincode)\b/gi, ' ')
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function mapOsmToVillage(item, idx) {
+  const addr = item.address || {};
+  const villageName =
+    addr.village ||
+    addr.hamlet ||
+    addr.town ||
+    addr.suburb ||
+    addr.neighbourhood ||
+    addr.locality ||
+    addr.city ||
+    item.name ||
+    (item.display_name || '').split(',')[0].trim();
+  const mandal = (addr.county || addr.municipality || addr.subdistrict || addr.city_district || addr.state_district || '').trim();
+  const district = (addr.state_district || addr.county || addr.city || addr.state || '').trim();
+  const state = (addr.state || 'India').trim();
+  const pincode = (addr.postcode || '—').trim();
+  if (!villageName) return null;
+  return {
+    id: `osm-${pincode}-${villageName.toLowerCase().replace(/\s+/g, '-')}-${idx}`,
+    name: villageName,
+    mandal: mandal || district || 'Local Mandal',
+    district: district || state,
+    state,
+    pincode,
+    wards: ['Ward 1 • Main Road', 'Ward 2 • Temple Street', 'Ward 3 • School Road', 'Ward 4 • Colony'],
+    source: 'osm',
+    isCustom: true,
+  };
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 6500) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...options, signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function wMatchesFuzzy(haystack, extraWords) {
+  return extraWords.some((w) => w.length >= 4 && haystack.includes(w.slice(0, 4)));
+}
+
+async function searchIndianLocations(rawQuery) {
+  const cleaned = normalizeLocationQuery(rawQuery);
+  if (cleaned.length < 2) return [];
+
+  const cached = locationCache.get(`s:${cleaned}`);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    return cached.items;
+  }
+
+  const isPin = /^\d{6}$/.test(cleaned);
+  const results = [];
+  const seen = new Set();
+
+  const pushUnique = (item) => {
+    if (!item || !item.name) return;
+    const key = `${item.name.toLowerCase().replace(/th/g, 't').replace(/\s+/g, '')}|${item.pincode}|${item.state.toLowerCase()}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(item);
+  };
+
+  if (isPin) {
+    const postal = await fetchJsonWithTimeout(`https://api.postalpincode.in/pincode/${cleaned}`);
+    const list = postal?.[0]?.Status === 'Success' && Array.isArray(postal[0].PostOffice) ? postal[0].PostOffice : [];
+    list.forEach((po, idx) => {
+      pushUnique({
+        id: `in-${cleaned}-${po.Name}-${idx}`,
+        name: po.Name,
+        mandal: po.Block && po.Block !== 'NA' ? po.Block : po.District,
+        district: po.District,
+        state: po.State,
+        pincode: po.Pincode || cleaned,
+        wards: ['Ward 1 • Main Road', 'Ward 2 • Temple Street', 'Ward 3 • School Road', 'Ward 4 • Colony'],
+        source: 'postal',
+        isCustom: true,
+      });
+    });
+  } else {
+    const words = cleaned.split(' ').filter(Boolean);
+    const firstWord = words[0] || cleaned;
+    const osmUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(cleaned)}&format=jsonv2&countrycodes=in&addressdetails=1&limit=15`;
+    const postalUrl = `https://api.postalpincode.in/postoffice/${encodeURIComponent(firstWord)}`;
+
+    const [osmData, postalData] = await Promise.all([
+      fetchJsonWithTimeout(osmUrl, {
+        headers: {
+          'User-Agent': 'ManaOoru-SmartVillage-OpenSource/1.0 (https://github.com/sarayu10062005/mana--ooru)',
+          'Accept-Language': 'en',
+        },
+      }),
+      firstWord.length >= 3 ? fetchJsonWithTimeout(postalUrl) : Promise.resolve(null),
+    ]);
+
+    if (Array.isArray(osmData)) {
+      osmData.forEach((item, idx) => {
+        pushUnique(mapOsmToVillage(item, idx));
+      });
+    }
+
+    const postalList =
+      postalData?.[0]?.Status === 'Success' && Array.isArray(postalData[0].PostOffice)
+        ? postalData[0].PostOffice
+        : [];
+
+    const extraWords = words.slice(1);
+    const filteredPostal = extraWords.length > 0
+      ? postalList.filter((po) => {
+          const hay = `${po.Name} ${po.Block || ''} ${po.District || ''} ${po.State || ''} ${po.Pincode || ''}`.toLowerCase();
+          return extraWords.some((w) => hay.includes(w)) || wMatchesFuzzy(hay, extraWords);
+        })
+      : postalList;
+
+    (filteredPostal.length > 0 ? filteredPostal : postalList.slice(0, 6)).slice(0, 15).forEach((po, idx) => {
+      pushUnique({
+        id: `in-${po.Pincode || firstWord}-${po.Name}-${idx}`,
+        name: po.Name,
+        mandal: po.Block && po.Block !== 'NA' ? po.Block : po.District,
+        district: po.District,
+        state: po.State,
+        pincode: po.Pincode || '—',
+        wards: ['Ward 1 • Main Road', 'Ward 2 • Temple Street', 'Ward 3 • School Road', 'Ward 4 • Colony'],
+        source: 'postal',
+        isCustom: true,
+      });
+    });
+  }
+
+  const finalItems = results.slice(0, 20);
+  if (finalItems.length > 0) {
+    locationCache.set(`s:${cleaned}`, { at: Date.now(), items: finalItems });
+  }
+  return finalItems;
+}
+
+async function reverseGeocodeIndianLocation(lat, lon) {
+  const key = `r:${lat.toFixed(3)},${lon.toFixed(3)}`;
+  const cached = locationCache.get(key);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) return cached.item;
+
+  const url = `https://nominatim.openstreetmap.org/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}&format=jsonv2&addressdetails=1`;
+  const data = await fetchJsonWithTimeout(url, {
+    headers: {
+      'User-Agent': 'ManaOoru-SmartVillage-OpenSource/1.0 (https://github.com/sarayu10062005/mana--ooru)',
+      'Accept-Language': 'en',
+    },
+  });
+  if (!data || !data.address) return null;
+  const item = mapOsmToVillage(data, 0);
+  if (item) {
+    locationCache.set(key, { at: Date.now(), item });
+  }
+  return item;
+}
+
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -799,7 +974,28 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    // Serve built production frontend
+    // Smart All-India small village / hamlet search (OpenStreetMap + India Post merged)
+    if (req.method === 'GET' && urlPath === '/api/locations/search') {
+      const fullUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+      const q = fullUrl.searchParams.get('q') || '';
+      const locations = await searchIndianLocations(q);
+      sendJson(res, 200, { ok: true, query: q, normalized: normalizeLocationQuery(q), locations });
+      return;
+    }
+
+    if (req.method === 'GET' && urlPath === '/api/locations/reverse') {
+      const fullUrl = new URL(req.url || '/', `http://localhost:${PORT}`);
+      const lat = Number(fullUrl.searchParams.get('lat'));
+      const lon = Number(fullUrl.searchParams.get('lon'));
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        sendJson(res, 400, { ok: false, error: 'Valid lat and lon required' });
+        return;
+      }
+      const location = await reverseGeocodeIndianLocation(lat, lon);
+      sendJson(res, 200, { ok: Boolean(location), location });
+      return;
+    }
+
     if (req.method === 'GET' && !urlPath.startsWith('/api/')) {
       if (serveStaticIfPresent(req, res, urlPath)) return;
     }

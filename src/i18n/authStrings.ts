@@ -40,6 +40,11 @@ export interface AuthMessages {
   onlineHint: string;
   onlineOfflineError: string;
   quickSelectNote: string;
+  useGpsBtn: string;
+  detectingGps: string;
+  gpsFailed: string;
+  liveMatchesLabel: string;
+  typeMoreHint: string;
 }
 
 export const AUTH_UI: Record<Language, AuthMessages> = {
@@ -80,8 +85,13 @@ export const AUTH_UI: Record<Language, AuthMessages> = {
     onlineResultsLabel: 'Live India Post Results',
     onlineNoResults: 'No matching village found online. You can add it manually below!',
     onlineHint: 'Tip: Enter any 6-digit PIN code or village name to find villages across India.',
-    onlineOfflineError: 'Could not reach India Post lookup (offline?). Use built-in list or Add My Village.',
-    quickSelectNote: 'Tap "Select" to pick a village immediately, or "Wards" to choose your exact ward.',
+    onlineOfflineError: 'Could not reach online village lookup (offline?). Use built-in list or Add My Village.',
+    quickSelectNote: 'Tap "Select" to pick immediately, or "Wards" for exact ward. Even small villages work!',
+    useGpsBtn: 'Use My Current Location (GPS)',
+    detectingGps: 'Finding your exact village...',
+    gpsFailed: 'Could not detect location. Allow GPS permission or type your village/PIN above.',
+    liveMatchesLabel: 'All-India Villages Found (OSM + India Post)',
+    typeMoreHint: 'Search any small village, hamlet, mandal, or 6-digit PIN (e.g. "Shantinagar Gadwal" or "509126").',
   },
   te: {
     title: 'స్వాగతం! రిజిస్ట్రేషన్ చేయండి',
@@ -122,6 +132,11 @@ export const AUTH_UI: Record<Language, AuthMessages> = {
     onlineHint: 'చిట్కా: ఏదైనా 6 అంకెల పిన్ కోడ్ లేదా గ్రామం పేరు టైప్ చేసి వెతకండి.',
     onlineOfflineError: 'ఆన్లైన్ వెతుకుడు సాధ్యపడలేదు (ఆఫ్‌లైన్?). క్రింద లిస్ట్ లేదా జోడించు బటన్ వాడండి.',
     quickSelectNote: 'వెంటనే ఎంచుకోవడానికి "ఎంచుకో" నొక్కండి, లేదా వార్డు కోసం "వార్డులు" నొక్కండి.',
+    useGpsBtn: 'నా ప్రస్తుత లొకేషన్ వాడండి (GPS)',
+    detectingGps: 'మీ గ్రామాన్ని గుర్తిస్తోంది...',
+    gpsFailed: 'లొకేషన్ గుర్తించలేకపోయాము. GPS అనుమతి ఇవ్వండి లేదా గ్రామం/పిన్ టైప్ చేయండి.',
+    liveMatchesLabel: 'లైవ్‌లో దొరికిన గ్రామాలు (OSM + India Post)',
+    typeMoreHint: 'చిన్న గ్రామం, పల్లె, మండలం లేదా 6 అంకెల పిన్ కోడ్ టైప్ చేయండి (ఉదా: "Shantinagar Gadwal" / "509126").',
   },
   hi: {
     title: 'स्वागत है! रजिस्ट्रेशन करें',
@@ -162,5 +177,10 @@ export const AUTH_UI: Record<Language, AuthMessages> = {
     onlineHint: 'सुझाव: भारत के किसी भी गाँव के लिए 6 अंकों का पिन कोड या नाम लिखें।',
     onlineOfflineError: 'ऑनलाइन खोज उपलब्ध नहीं है। नीचे की सूची से चुनें या अपना गाँव जोड़ें।',
     quickSelectNote: 'सीधे चुनने के लिए "चुनें" या वार्ड चुनने के लिए "वार्ड" दबाएं।',
+    useGpsBtn: 'मेरी वर्तमान लोकेशन चुनें (GPS)',
+    detectingGps: 'आपका गाँव खोजा जा रहा है...',
+    gpsFailed: 'लोकेशन नहीं मिली। GPS अनुमति दें या गाँव/पिन कोड लिखें।',
+    liveMatchesLabel: 'पूरे भारत से मिले गाँव (OSM + इंडिया पोस्ट)',
+    typeMoreHint: 'किसी भी छोटे गाँव, मज़रे या 6 अंकों के पिन कोड से खोजें (जैसे "Shantinagar Gadwal" / "509126")।',
   },
 };
